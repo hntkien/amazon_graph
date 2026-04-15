@@ -31,7 +31,7 @@ class LinearLayer(nn.Module):
         Returns:
             torch.Tensor: Processed features.
         """
-        return self.linear(feats) 
+        return F.relu(self.linear(feats)) 
     
 class GCN(nn.Module):
     def __init__(

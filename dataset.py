@@ -163,9 +163,9 @@ class AmazonComputersDataset(DGLDataset):
             test_mask[test_indices] = True
 
             # Store masks in graph's node data
-            self.graph.ndata["train_mask"] = train_mask
-            self.graph.ndata["val_mask"] = val_mask
-            self.graph.ndata["test_mask"] = test_mask
+            self.graph.ndata["train_mask"] = train_mask.to(torch.bool)
+            self.graph.ndata["val_mask"] = val_mask.to(torch.bool)
+            self.graph.ndata["test_mask"] = test_mask.to(torch.bool)
         else:
             raise NotImplementedError(f"Task type '{task}' is not supported for mask splitting.")
         
