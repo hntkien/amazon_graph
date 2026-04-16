@@ -112,7 +112,7 @@ class NodeClassifier(nn.Module):
         self.dropout = nn.Dropout(dropout)
         nn.init.xavier_uniform_(self.classifier.weight)
 
-    def forward(self, graph: dgl.DGLGraph, feats: torch.Tensor = None) -> torch.Tensor:
+    def forward(self, graph: dgl.DGLGraph) -> torch.Tensor:
         """Forward pass for node classification.
 
         Args:
@@ -121,8 +121,7 @@ class NodeClassifier(nn.Module):
         Returns:
             torch.Tensor: Logits for each class.
         """
-        if feats is None:
-            feats = graph.ndata['feat']
+        feats = graph.ndata['feat']
         feats = F.relu(self.feature_projection(feats))
         feats = self.dropout(feats)
         logits = self.gcn(graph, feats)
@@ -139,7 +138,7 @@ class DotPredictor(nn.Module):
             graph.apply_edges(dgl.function.u_dot_v('h', 'h', 'score'))
             return graph.edata['score'].squeeze()
         
-class GraphLinkPredictor(nn.Module):
+class LinkPredictor(nn.Module):
     """
     A link predictor that uses a GCN to compute node embeddings and then applies a dot product for edge prediction.
     """
@@ -150,7 +149,7 @@ class GraphLinkPredictor(nn.Module):
             num_layers: int = 2, 
             dropout: float = 0.5
     ) -> None:
-        """Graph Link Predictor that combines a GCN for node embedding generation with a dot product predictor for link prediction.
+        """Graph-based Link Predictor that combines a GCN for node embedding generation with a dot product predictor for link prediction.
 
         Args:
             input_dim (int): Input feature dimension.

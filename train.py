@@ -33,7 +33,7 @@ def train_epoch(
     optimizer.zero_grad() 
     train_mask = graph.ndata["train_mask"].to(torch.bool)
     val_mask = graph.ndata["val_mask"].to(torch.bool)
-    logits = model(graph, graph.ndata['feat'])
+    logits = model(graph)
     train_loss = criterion(
         logits[train_mask], 
         graph.ndata['label'][train_mask]
@@ -88,7 +88,7 @@ def evaluate(
         dict: A dictionary containing the three evaluation metrics for each task.
     """
     model.eval()
-    logits = model(graph, graph.ndata['feat'])
+    logits = model(graph)
 
     if masks.dtype != torch.bool:
         masks = masks.bool()

@@ -61,7 +61,7 @@ def main(args):
     # ========== Visualise the Node Embedding Before Training ========== #
     with torch.no_grad():
         model.eval()
-        initial_logits = model(graph, graph.ndata['feat'])
+        initial_logits = model(graph)
         tsne(initial_logits, color=graph.ndata['label'].cpu().detach(), untrained=True, save_dir=plot_dir, plot=args.plot)
 
     # ========== Training Loop ========== #
@@ -104,7 +104,7 @@ def main(args):
     # Visualise the node embedding after training
     with torch.no_grad():
         model.eval()
-        final_logits = model(graph, graph.ndata['feat'])
+        final_logits = model(graph)
         tsne(final_logits, color=graph.ndata['label'].cpu().detach(), untrained=False, save_dir=plot_dir, plot=args.plot)
     test(model, graph, task=args.task)
 
