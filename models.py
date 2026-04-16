@@ -31,7 +31,7 @@ class LinearLayer(nn.Module):
         Returns:
             torch.Tensor: Processed features.
         """
-        return F.relu(self.linear(feats)) 
+        return self.linear(feats) 
     
 class GCN(nn.Module):
     def __init__(
@@ -53,12 +53,12 @@ class GCN(nn.Module):
         """
         super().__init__()
         self.gcn_layers = nn.ModuleList()
-        self.gcn_layers.append(GraphConv(input_dim, hidden_dim))
+        self.gcn_layers.append(GraphConv(input_dim, hidden_dim, allow_zero_in_degree=True))
         if num_layers > 2:
             for _ in range(1, num_layers - 1):
-                self.gcn_layers.append(GraphConv(hidden_dim, hidden_dim))
+                self.gcn_layers.append(GraphConv(hidden_dim, hidden_dim, allow_zero_in_degree=True))
         # Output layer
-        self.gcn_layers.append(GraphConv(hidden_dim, output_dim))
+        self.gcn_layers.append(GraphConv(hidden_dim, output_dim, allow_zero_in_degree=True))
         self.dropout = nn.Dropout(dropout)
 
     def forward(self, graph: dgl.DGLGraph, feats: torch.Tensor) -> torch.Tensor:
@@ -72,9 +72,12 @@ class GCN(nn.Module):
         """
         h = feats
         for i, layer in enumerate(self.gcn_layers):
+            h_res = h  # Save the input for residual connection
             h = layer(graph, h)
+            # h = F.relu(h + h_res)  # Residual connection
+            # h = self.dropout(h)
             if i != len(self.gcn_layers) - 1:  # No activation or dropout on the last layer
-                h = F.relu(h)
+                h = F.relu(h + h_res)  # Residual connection
                 h = self.dropout(h)
         return h
     
@@ -106,6 +109,8 @@ class NodeClassifier(nn.Module):
             dropout=dropout
         )
         self.classifier = nn.Linear(hidden_dim, output_dim)
+        self.dropout = nn.Dropout(dropout)
+        nn.init.xavier_uniform_(self.classifier.weight)
 
     def forward(self, graph: dgl.DGLGraph, feats: torch.Tensor = None) -> torch.Tensor:
         """Forward pass for node classification.
@@ -118,39 +123,55 @@ class NodeClassifier(nn.Module):
         """
         if feats is None:
             feats = graph.ndata['feat']
-        feats = self.feature_projection(feats)
+        feats = F.relu(self.feature_projection(feats))
+        feats = self.dropout(feats)
         logits = self.gcn(graph, feats)
         logits = self.classifier(logits)
         return logits
+
+class DotPredictor(nn.Module):
+    """
+    An edge predictor utilising the dot product of incident node embedidngs.
+    """
+    def forward(self, graph: dgl.DGLGraph, h: torch.Tensor) -> torch.Tensor:
+        with graph.local_scope():
+            graph.ndata['h'] = h
+            graph.apply_edges(dgl.function.u_dot_v('h', 'h', 'score'))
+            return graph.edata['score'].squeeze()
+        
+class GraphLinkPredictor(nn.Module):
+    """
+    A link predictor that uses a GCN to compute node embeddings and then applies a dot product for edge prediction.
+    """
+    def __init__(
+            self, 
+            input_dim: int, 
+            hidden_dim: int, 
+            num_layers: int = 2, 
+            dropout: float = 0.5
+    ) -> None:
+        """Graph Link Predictor that combines a GCN for node embedding generation with a dot product predictor for link prediction.
+
+        Args:
+            input_dim (int): Input feature dimension.
+            hidden_dim (int): Hidden layer dimension for the GCN.
+            num_layers (int, optional): Number of GCN layers. Defaults to 2.
+            dropout (float, optional): Dropout rate. Defaults to 0.5.
+        """
+        super().__init__()
+        self.projection = LinearLayer(input_dim, hidden_dim)
+        self.gcn = GCN(
+            input_dim=hidden_dim, 
+            hidden_dim=hidden_dim, 
+            output_dim=hidden_dim, 
+            num_layers=num_layers, 
+            dropout=dropout
+        )
+        self.predictor = DotPredictor()
+
+    def forward(self, graph: dgl.DGLGraph) -> torch.Tensor:
+        h = graph.ndata['feat']
+        h = self.projection(h)
+        h = self.gcn(graph, h)
+        return self.predictor(graph, h)
     
-# Example usage:
-if __name__ == "__main__":
-    import argparse
-    from dataset import AmazonComputersDataset
-    from dgl.transforms import AddReverse
-    parser = argparse.ArgumentParser(description="Node Classification with GCN")
-    parser.add_argument("--data_dir", type=str, default="./data", help="Directory to store the dataset.")
-    parser.add_argument("--force_reload", action="store_true", help="Whether to force re-processing of the dataset.")
-    parser.add_argument("--task", type=str, help="Task type (node classification or link prediction)")
-    parser.add_argument("--hidden_dim", type=int, default=64, help="Hidden layer dimension")
-    parser.add_argument("--num_layers", type=int, default=2, help="Number of GCN layers")
-    parser.add_argument("--dropout", type=float, default=0.5, help="Dropout rate")
-    args = parser.parse_args()
-    dataset = AmazonComputersDataset(
-        root=args.data_dir, 
-        task=args.task, 
-        force_reload=args.force_reload
-    )
-    graph = dataset[0] 
-    transform = AddReverse()
-    graph = transform(graph).add_self_loop()
-    features = graph.ndata["feat"]
-    model = NodeClassifier(
-        input_dim=graph.ndata["feat"].shape[1], 
-        hidden_dim=args.hidden_dim, 
-        output_dim=dataset.num_classes, 
-        num_layers=args.num_layers, 
-        dropout=args.dropout
-    )
-    logits = model(graph, features)
-    print(f"Logits shape: {logits.shape}")

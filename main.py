@@ -2,23 +2,15 @@ from collections import defaultdict
 import os 
 os.environ["DGLBACKEND"] = "pytorch"
 import argparse
-from pprint import pprint
 import torch
-import dgl
-import numpy as np 
 import torch.nn as nn
 import torch.nn.functional as F
 import torch.optim as optim
-from tqdm import tqdm 
 from models import NodeClassifier
 from utils import *
+from transforms import *
 from dataset import AmazonComputersDataset
 from train import *
-
-def train():
-    pass 
-def test(): 
-    pass 
 
 def main(args):
     # ========== Gloabl Setup ========== #
@@ -35,7 +27,7 @@ def main(args):
         force_reload=args.force_reload
     )
     graph = dataset[0]
-    graph = transforms(graph)
+    graph = transforms(remove_isolated_nodes(graph))
     graph = graph.to(device)
 
     # ========== Initialize Model, Loss Function, and Optimizer ========== #
@@ -73,60 +65,28 @@ def main(args):
         tsne(initial_logits, color=graph.ndata['label'].cpu().detach(), untrained=True, save_dir=plot_dir, plot=args.plot)
 
     # ========== Training Loop ========== #
-    train_losses, val_losses = [], []
-    train_metrics, val_metrics = defaultdict(list), defaultdict(list)
-    best_metric = float('-inf')
-    patience_counter = 0 
     ckpt_dir = os.path.join(args.output_dir, "ckpts")
     os.makedirs(ckpt_dir, exist_ok=True)
     ckpt_path = os.path.join(ckpt_dir, f"best_model_{args.task}.pth")
-
-    iterator = tqdm(range(args.epochs), desc="Training", leave=False)
-
-    for epoch in iterator:
-        train_loss, val_loss = train_epoch(model, graph, criterion, optimizer)
-        scheduler.step()
-        train_losses.append(train_loss)
-        val_losses.append(val_loss)
-
-        # Compute metrics on validation set
-        model.eval()
-        train_metric = evaluate(model, graph, graph.ndata['train_mask'], task=args.task)
-        val_metric = evaluate(model, graph, graph.ndata['val_mask'], task=args.task)
-
-        # Append metrics to history
-        for key in train_metric:
-            train_metrics[key].append(train_metric[key])
-            val_metrics[key].append(val_metric[key])
-
-        # Update best metric and implement early stopping
-        current_metric = val_metric.get(args.target_metric, 0)  
-        if current_metric > best_metric:
-            best_metric = current_metric
-            patience_counter = 0 
-            torch.save(model.state_dict(), ckpt_path)
-        else:
-            patience_counter += 1
-
-        # Update progress bar description
-        iterator.set_postfix({
-            "Train Loss": f"{train_loss:.4f}",
-            "Val Loss": f"{val_loss:.4f}",
-            f"Val {args.target_metric}": f"{val_metric.get(args.target_metric, 0):.4f}"
-        })
-
-        # Early stopping check
-        if patience_counter >= args.patience:
-            print(f"Early stopping triggered at epoch {epoch+1}")
-            break
-    
-    print(f"Best {args.target_metric}: {best_metric:.4f} at epoch {epoch+1-patience_counter}")
+    train_losses, val_losses, train_metrics, val_metrics = train(
+        model=model,
+        graph=graph,
+        criterion=criterion,
+        optimizer=optimizer,
+        scheduler=scheduler,
+        epochs=args.epochs,
+        task=args.task,
+        ckpt_path=ckpt_path,
+        target_metric=args.target_metric,
+        patience=args.patience
+    )
 
     # ========== Visulise the Training Progress ========== #
     visualize_progress(
         train_data=train_losses, 
         val_data=val_losses, 
-        metric="Loss",
+        metric=f"Loss",
+        task=args.task,
         save_dir=plot_dir, 
         plot=args.plot
     )
@@ -134,7 +94,8 @@ def main(args):
         visualize_progress(
             train_data=train_metrics[metric],
             val_data=val_metrics[metric],
-            metric=metric,
+            metric=f"{metric}",
+            task=args.task,
             save_dir=plot_dir,
             plot=args.plot
         )
@@ -145,9 +106,7 @@ def main(args):
         model.eval()
         final_logits = model(graph, graph.ndata['feat'])
         tsne(final_logits, color=graph.ndata['label'].cpu().detach(), untrained=False, save_dir=plot_dir, plot=args.plot)
-    test_metric = evaluate(model, graph, graph.ndata['test_mask'], task=args.task)
-    print("Test Metrics:")
-    pprint(test_metric)
+    test(model, graph, task=args.task)
 
 def argument_parser():
     parser = argparse.ArgumentParser(description="Training and Evaluation Script for Graph Neural Networks on Amazon Computers Dataset")

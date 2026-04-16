@@ -35,43 +35,11 @@ def measure_time(func):
         return result  # Return the result of the function call
     return wrapper
 
-def remove_isolated_nodes(graph: dgl.DGLGraph) -> dgl.DGLGraph:
-    """Remove isolated nodes from the graph.
-
-    Args:
-        graph (dgl.DGLGraph): Input graph.
-
-    Returns:
-        dgl.DGLGraph: Graph with isolated nodes removed.
-    """
-    # Get the number of neighbors for each node
-    in_degrees = graph.in_degrees()
-    out_degrees = graph.out_degrees()
-    num_neighbors = in_degrees + out_degrees
-    # Filter out isolated nodes (nodes with zero neighbors)
-    isolated_nodes = torch.where(num_neighbors == 0)[0]
-    # Remove isolated nodes from the graph
-    graph = dgl.remove_nodes(graph, isolated_nodes)
-    return graph
-
-def transforms(graph: dgl.DGLGraph) -> dgl.DGLGraph:
-    """Apply transformations to the graph.
-
-    Args:
-        graph (dgl.DGLGraph): Input graph.
-
-    Returns:
-        dgl.DGLGraph: Transformed graph.
-    """
-    # Example transformation: add reverse edges
-    graph = dgl.add_reverse_edges(graph)
-    graph = remove_isolated_nodes(graph)
-    return graph.add_self_loop()
-
 def visualize_progress(
         train_data: list, 
         val_data: list, 
         metric: str, 
+        task: str,
         save_dir: str,
         plot: bool = False
 ) -> None:
@@ -86,19 +54,20 @@ def visualize_progress(
     """
     import matplotlib.pyplot as plt
     metric = metric.capitalize() 
+    task = task.capitalize()
     num_dpts = len(train_data)
     plt.figure(figsize=(10, 5))
     plt.plot(range(1, num_dpts + 1), train_data, label=f"Training {metric}")
     plt.plot(range(1, num_dpts + 1), val_data, label=f"Validation {metric}")
     plt.xlabel("Epoch")
     plt.ylabel(metric)
-    plt.title(f"Training and Validation {metric} Over Epochs")
+    plt.title(f"Training and Validation {metric} ({task}) Over Epochs")
     plt.legend() 
     if plot:
         plt.show() 
     # Save plot
     os.makedirs(save_dir, exist_ok=True)
-    plt.savefig(os.path.join(save_dir, f"progress_{metric.lower()}.png"))
+    plt.savefig(os.path.join(save_dir, f"progress_{task.lower()}_{metric.lower()}.png"))
 
 def tsne(
         h: torch.Tensor, 
