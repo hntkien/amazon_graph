@@ -5,6 +5,28 @@ import torch
 import dgl 
 from typing import Any
 
+def compute_binary_cross_entropy(
+        pos_score: torch.Tensor, 
+        neg_score: torch.Tensor
+) -> torch.Tensor:
+    """Compute binary cross-entropy loss for link prediction.
+
+    Args:
+        pos_score (torch.Tensor): Predicted scores for positive edges.
+        neg_score (torch.Tensor): Predicted scores for negative edges.
+
+    Returns:
+        torch.Tensor: The computed binary cross-entropy loss.
+    """
+    # Create labels: 1 for positive edges, 0 for negative edges
+    labels = torch.cat([torch.ones_like(pos_score), torch.zeros_like(neg_score)], dim=0)
+    # Concatenate scores for positive and negative edges
+    scores = torch.cat([pos_score, neg_score], dim=0)
+    # Compute binary cross-entropy loss
+    loss = torch.nn.functional.binary_cross_entropy_with_logits(scores, labels)
+    return loss
+
+
 def set_random_seed(seed: int = 42) -> None:
     """Fixes random seeds for reproducibility.
 
