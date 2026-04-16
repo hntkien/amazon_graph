@@ -6,7 +6,7 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 import torch.optim as optim
-from models import NodeClassifier
+from models import GNNEncoder, LinearLayer, DotPredictor
 from utils import *
 from transforms import *
 from dataset import AmazonComputersDataset
@@ -27,25 +27,31 @@ def main(args):
         force_reload=args.force_reload
     )
     graph = dataset[0]
-    graph = transforms(remove_isolated_nodes(graph))
-    graph = graph.to(device)
+    encoder = GNNEncoder(
+        input_dim=graph.ndata['feat'].shape[1],
+        hidden_dim=args.hidden_dim,
+        num_layers=args.num_layers,
+        dropout=args.dropout
+    ).to(device) 
 
     # ========== Initialize Model, Loss Function, and Optimizer ========== #
     if args.task == "node":
-        model = NodeClassifier(
-            input_dim=graph.ndata['feat'].shape[1],
-            hidden_dim=args.hidden_dim,
-            output_dim=dataset.num_classes,
-            num_layers=args.num_layers,
-            dropout=args.dropout
-        ).to(device)
+        graph = transforms(remove_isolated_nodes(graph))
+        graph = graph.to(device)
+        predictor = LinearLayer(args.hidden_dim, dataset.num_classes).to(device)
         criterion = nn.CrossEntropyLoss()
+
+    elif args.task == "link":
+        # Initialize link prediction model and loss function
+        train_g, val_g, test_g = create_inductive_node_splits(graph, train_ratio=0.7, val_ratio=0.15)
+        predictor = DotPredictor().to(device)
+        criterion = compute_binary_cross_entropy
     else:
         raise ValueError(f"Unsupported task type: {args.task}")
 
     optimizer = optim.AdamW(
-        model.parameters(), 
-        lr=args.lr, 
+        list(encoder.parameters()) + list(predictor.parameters()),
+        lr=args.lr,
         weight_decay=args.weight_decay
     )
     scheduler = optim.lr_scheduler.CosineAnnealingLR(
@@ -60,16 +66,21 @@ def main(args):
 
     # ========== Visualise the Node Embedding Before Training ========== #
     with torch.no_grad():
-        model.eval()
-        initial_logits = model(graph)
+        encoder.eval()
+        initial_logits = encoder(graph)
         tsne(initial_logits, color=graph.ndata['label'].cpu().detach(), untrained=True, save_dir=plot_dir, plot=args.plot)
 
     # ========== Training Loop ========== #
     ckpt_dir = os.path.join(args.output_dir, "ckpts")
     os.makedirs(ckpt_dir, exist_ok=True)
-    ckpt_path = os.path.join(ckpt_dir, f"best_model_{args.task}.pth")
+    encoder_ckpt_path = os.path.join(ckpt_dir, f"best_encoder_{args.task}.pth")
+    predictor_ckpt_path = os.path.join(ckpt_dir, f"best_predictor_{args.task}.pth")
+    ckpt_path = {
+        "encoder": encoder_ckpt_path,
+        "predictor": predictor_ckpt_path
+    }
     train_losses, val_losses, train_metrics, val_metrics = train(
-        model=model,
+        model=(encoder, predictor),
         graph=graph,
         criterion=criterion,
         optimizer=optimizer,
@@ -100,13 +111,14 @@ def main(args):
             plot=args.plot
         )
     # ========== Load Best Model and Evaluate on Test Set ========== #
-    model.load_state_dict(torch.load(ckpt_path, weights_only=True, map_location=device))
+    encoder.load_state_dict(torch.load(ckpt_path["encoder"], weights_only=True, map_location=device))
+    predictor.load_state_dict(torch.load(ckpt_path["predictor"], weights_only=True, map_location=device))
     # Visualise the node embedding after training
     with torch.no_grad():
-        model.eval()
-        final_logits = model(graph)
+        encoder.eval()
+        final_logits = encoder(graph)
         tsne(final_logits, color=graph.ndata['label'].cpu().detach(), untrained=False, save_dir=plot_dir, plot=args.plot)
-    test(model, graph, task=args.task)
+    test(encoder, predictor, graph, task=args.task)
 
 def argument_parser():
     parser = argparse.ArgumentParser(description="Training and Evaluation Script for Graph Neural Networks on Amazon Computers Dataset")

@@ -81,64 +81,7 @@ class GCN(nn.Module):
                 h = self.dropout(h)
         return h
     
-class NodeClassifier(nn.Module):
-    def __init__(
-            self, 
-            input_dim: int, 
-            hidden_dim: int, 
-            output_dim: int, 
-            num_layers: int = 2, 
-            dropout: float = 0.5
-    ) -> None:
-        """Node classification model that combines a feature projection layer with a GCN.
-
-        Args:
-            input_dim (int): Input feature dimension.
-            hidden_dim (int): Hidden layer dimension.
-            output_dim (int): Output feature dimension (number of classes).
-            num_layers (int, optional): Number of GCN layers. Defaults to 2.
-            dropout (float, optional): Dropout rate. Defaults to 0.5.
-        """
-        super().__init__()
-        self.feature_projection = LinearLayer(input_dim, hidden_dim)
-        self.gcn = GCN(
-            input_dim=hidden_dim, 
-            hidden_dim=hidden_dim, 
-            output_dim=hidden_dim, 
-            num_layers=num_layers, 
-            dropout=dropout
-        )
-        self.classifier = nn.Linear(hidden_dim, output_dim)
-        self.dropout = nn.Dropout(dropout)
-        nn.init.xavier_uniform_(self.classifier.weight)
-
-    def forward(self, graph: dgl.DGLGraph) -> torch.Tensor:
-        """Forward pass for node classification.
-
-        Args:
-            graph (dgl.DGLGraph): Input graph with node features in 'feat'.
-            feats (torch.Tensor, optional): Input features. Defaults to None. If None, uses graph.ndata['feat'].
-        Returns:
-            torch.Tensor: Logits for each class.
-        """
-        feats = graph.ndata['feat']
-        feats = F.relu(self.feature_projection(feats))
-        feats = self.dropout(feats)
-        logits = self.gcn(graph, feats)
-        logits = self.classifier(logits)
-        return logits
-
-class DotPredictor(nn.Module):
-    """
-    An edge predictor utilising the dot product of incident node embedidngs.
-    """
-    def forward(self, graph: dgl.DGLGraph, h: torch.Tensor) -> torch.Tensor:
-        with graph.local_scope():
-            graph.ndata['h'] = h
-            graph.apply_edges(dgl.function.u_dot_v('h', 'h', 'score'))
-            return graph.edata['score'].squeeze()
-        
-class LinkPredictor(nn.Module):
+class GNNEncoder(nn.Module):
     """
     A link predictor that uses a GCN to compute node embeddings and then applies a dot product for edge prediction.
     """
@@ -166,11 +109,24 @@ class LinkPredictor(nn.Module):
             num_layers=num_layers, 
             dropout=dropout
         )
-        self.predictor = DotPredictor()
+        self.dropout = nn.Dropout(dropout)
 
     def forward(self, graph: dgl.DGLGraph) -> torch.Tensor:
         h = graph.ndata['feat']
-        h = self.projection(h)
+        h = F.relu(self.projection(h))
+        h = self.dropout(h)
         h = self.gcn(graph, h)
-        return self.predictor(graph, h)
+        return h
+
+class DotPredictor(nn.Module):
+    """
+    An edge predictor utilising the dot product of incident node embedidngs.
+    """
+    def forward(self, graph: dgl.DGLGraph, h: torch.Tensor) -> torch.Tensor:
+        with graph.local_scope():
+            graph.ndata['h'] = h
+            graph.apply_edges(dgl.function.u_dot_v('h', 'h', 'score'))
+            return graph.edata['score'].squeeze()
+        
+
     

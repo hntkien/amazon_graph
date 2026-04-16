@@ -9,10 +9,11 @@ from collections import defaultdict
 from tqdm import tqdm 
 from typing import Tuple, Dict
 from metrics import compute_metrics
+from transforms import construct_negative_graph, split_edges_for_evaluation
 
-
-def train_epoch(
-        model: nn.Module, 
+def train_epoch_node(
+        encoder: nn.Module, 
+        predictor: nn.Module, 
         graph: dgl.DGLGraph, 
         criterion: nn.Module, 
         optimizer: optim.Optimizer,
@@ -20,7 +21,8 @@ def train_epoch(
     """Train the model for one epoch.
 
     Args:
-        model (nn.Module): The model to train.
+        encoder (nn.Module): The encoder module.
+        predictor (nn.Module): The predictor module.
         graph (dgl.DGLGraph): The input graph.
         criterion (nn.Module): The loss function.
         optimizer (optim.Optimizer): The optimizer for updating model parameters.
@@ -29,18 +31,19 @@ def train_epoch(
         Tuple[float, float]: A tuple containing the average training and validation for the epoch.
     """
     torch.cuda.empty_cache()
-    model.train()
+    encoder.train()
+    predictor.train()
     optimizer.zero_grad() 
     train_mask = graph.ndata["train_mask"].to(torch.bool)
     val_mask = graph.ndata["val_mask"].to(torch.bool)
-    logits = model(graph)
+    logits = predictor(encoder(graph))
     train_loss = criterion(
         logits[train_mask], 
         graph.ndata['label'][train_mask]
     )
     train_loss.backward()
     # Gradient clipping to prevent exploding gradients
-    nn.utils.clip_grad_norm_(model.parameters(), max_norm=1.0)
+    nn.utils.clip_grad_norm_(list(encoder.parameters()) + list(predictor.parameters()), max_norm=1.0)
     optimizer.step()
     
     # Compute training metrics
@@ -52,7 +55,7 @@ def train_epoch(
     
     return train_loss.item(), val_loss.item()
 
-def get_preds(logits: torch.Tensor, task: str) -> torch.Tensor:
+def get_task_outputs(logits: torch.Tensor, task: str) -> torch.Tensor:
     """Get predicted class labels from logits.
 
     Args:
@@ -65,21 +68,22 @@ def get_preds(logits: torch.Tensor, task: str) -> torch.Tensor:
     if task == "node":
         return logits.argmax(dim=1)
     elif task == "link":
-        return torch.sigmoid(logits) > 0.5  # binary link prediction
+        return torch.sigmoid(logits)
     else:
         raise ValueError(f"Unsupported task type: {task}")
     
 @torch.no_grad()
-def evaluate(
-        model: nn.Module, 
+def evaluate_node(
+        encoder: nn.Module,
+        predictor: nn.Module, 
         graph: dgl.DGLGraph,
         masks: torch.Tensor,
-        task: str = "node"
 ) -> Dict[str, float]:
     """Evaluate the model on the validation set.
 
     Args:
-        model (nn.Module): The model to evaluate.
+        encoder (nn.Module): The encoder module.
+        predictor (nn.Module): The predictor module.
         graph (dgl.DGLGraph): The input graph.
         masks (torch.Tensor): A tensor containing the train, validation, and test masks.
         task (str): The type of task (e.g., "node").
@@ -87,20 +91,70 @@ def evaluate(
     Returns:
         dict: A dictionary containing the three evaluation metrics for each task.
     """
-    model.eval()
-    logits = model(graph)
+    encoder.eval()
+    predictor.eval()
+    logits = predictor(encoder(graph))
 
     if masks.dtype != torch.bool:
         masks = masks.bool()
-    preds = get_preds(logits[masks], task)
+    preds = get_task_outputs(logits[masks], task="node")
     labels = graph.ndata['label'][masks]
-    metrics = compute_metrics(preds, labels, task=task)
-    
+    metrics = compute_metrics(preds, labels, task="node")
     return metrics
 
+def train_epoch_link(
+        encoder: nn.Module, 
+        predictor: nn.Module,
+        train_graph: dgl.DGLGraph,
+        val_graph: dgl.DGLGraph,
+        criterion: callable, 
+        optimizer: optim.Optimizer, 
+        k: int = 1
+) -> Tuple[float, float]:
+    """Train the link prediction model for one epoch.
+
+    Args:
+        encoder (nn.Module): The GCN encoder to compute node embeddings.
+        predictor (nn.Module): The predictor to compute edge scores from node embeddings.
+        train_graph (dgl.DGLGraph): The training graph.
+        val_graph (dgl.DGLGraph): The validation graph.
+        criterion (callable): The loss function for link prediction.
+        optimizer (optim.Optimizer): The optimizer for updating model parameters.
+        k (int, optional): The number of negative samples per positive edge. Defaults to 1.
+
+    Returns:
+        Tuple[float, float]: A tuple containing the average training and validation losses for the epoch.
+    """
+    torch.cuda.empty_cache()
+    encoder.train() 
+    predictor.train()
+    optimizer.zero_grad()
+    # Forward pass
+    train_mp_g, train_target_g = split_edges_for_evaluation(train_graph, target_ratio=0.2)
+    train_neg_g = construct_negative_graph(train_mp_g, k=k)
+    h_train = encoder(train_mp_g, train_mp_g.ndata["feat"])
+    train_pos_score = predictor(train_target_g, h_train)
+    train_neg_score = predictor(train_neg_g, h_train)
+    train_loss = criterion(train_pos_score, train_neg_score)
+    train_loss.backward()
+    # Gradient clipping to prevent exploding gradients
+    nn.utils.clip_grad_norm_(list(encoder.parameters()) + list(predictor.parameters()), max_norm=1.0)
+    optimizer.step()
+
+    with torch.no_grad():
+        val_mp_g, val_target_g = split_edges_for_evaluation(val_graph, target_ratio=0.2)
+        val_neg_g = construct_negative_graph(val_mp_g, k=1)
+        h_val = encoder(val_mp_g, val_mp_g.ndata["feat"])
+        val_pos_score = predictor(val_target_g, h_val)
+        val_neg_score = predictor(val_neg_g, h_val)
+        val_loss = criterion(val_pos_score, val_neg_score)
+
+    return train_loss.item(), val_loss.item()
+
+
 def train(
-        model: nn.Module, 
-        graph: dgl.DGLGraph, 
+        model: Tuple[nn.Module, nn.Module],
+        graph: dgl.DGLGraph | Tuple[dgl.DGLGraph, dgl.DGLGraph],
         criterion: nn.Module, 
         optimizer: optim.Optimizer, 
         scheduler: optim.lr_scheduler._LRScheduler,
@@ -109,8 +163,8 @@ def train(
     """Train the model for a specified number of epochs.
 
     Args:
-        model (nn.Module): The model to train.
-        graph (dgl.DGLGraph): The input graph.
+        model (Tuple[nn.Module, nn.Module]): A tuple containing the encoder and predictor modules.
+        graph (dgl.DGLGraph | Tuple[dgl.DGLGraph, dgl.DGLGraph]): The input graph.
         criterion (nn.Module): The loss function.
         optimizer (optim.Optimizer): The optimizer for updating model parameters.
         scheduler (optim.lr_scheduler._LRScheduler): Learning rate scheduler.
@@ -123,6 +177,7 @@ def train(
     task = kwargs.get("task", "node")
     ckpt_path = kwargs.get("ckpt_path", "./best_model.pth")
     target_metric = kwargs.get("target_metric", "accuracy")
+    encoder, predictor = model
 
     # Initialize tracking variables
     train_losses, val_losses = [], []
@@ -133,14 +188,15 @@ def train(
     iterator = tqdm(range(1, epochs + 1), desc="Training", leave=False)
 
     for epoch in iterator:
-        train_loss, val_loss = train_epoch(model, graph, criterion, optimizer)
-        scheduler.step()
+        if task == "node":
+            train_loss, val_loss = train_epoch_node(encoder, predictor, graph, criterion, optimizer)
+            scheduler.step()
+            # Compute metrics on validation set
+            train_metric = evaluate_node(encoder, predictor, graph, graph.ndata['train_mask'])
+            val_metric = evaluate_node(encoder, predictor, graph, graph.ndata['val_mask'])
+        
         train_losses.append(train_loss)
         val_losses.append(val_loss)
-
-        # Compute metrics on validation set
-        train_metric = evaluate(model, graph, graph.ndata['train_mask'], task=task)
-        val_metric = evaluate(model, graph, graph.ndata['val_mask'], task=task)
 
         for metric_name in train_metric:
             train_metrics[metric_name].append(train_metric[metric_name])
@@ -151,7 +207,8 @@ def train(
         if current_metric > best_metric:
             best_metric = current_metric
             patience_counter = 0
-            torch.save(model.state_dict(), ckpt_path)
+            torch.save(encoder.state_dict(), ckpt_path["encoder"])
+            torch.save(predictor.state_dict(), ckpt_path["predictor"])
         else:
             patience_counter += 1
         
@@ -172,17 +229,22 @@ def train(
     return train_losses, val_losses, train_metrics, val_metrics
 
 def test(
-        model: nn.Module,
+        encoder: nn.Module,
+        predictor: nn.Module,
         graph: dgl.DGLGraph,
         task: str = "node"
 ) -> None:
     """Final Evaluation of the model on the test set.
 
     Args:
-        model (nn.Module): The model to evaluate.
+        encoder (nn.Module): The encoder module.
+        predictor (nn.Module): The predictor module.
         graph (dgl.DGLGraph): The input graph.
         task (str, optional): The type of task (e.g., "node"). Defaults to "node".
     """
-    test_metrics = evaluate(model, graph, graph.ndata['test_mask'], task=task)
-    print("Test Metrics:")
-    pprint(test_metrics)
+    if task == "node":
+        test_metrics = evaluate_node(encoder, predictor, graph, graph.ndata['test_mask'])
+        print("Test Metrics:")
+        pprint(test_metrics)
+    elif task == "link":
+        pass
