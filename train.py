@@ -212,6 +212,11 @@ def train(
     best_metric = float('-inf')
     patience_counter = 0 
 
+    val_graph = None
+    if task == "link":
+        # Fix validation split/negatives for stable early stopping
+        val_graph = transforms(graph[1], task="link", k=neg_k*2)
+
     iterator = tqdm(range(1, epochs + 1), desc="Training", leave=False)
 
     for epoch in iterator:
@@ -223,7 +228,6 @@ def train(
             val_metric = evaluate_node(encoder, predictor, graph, graph.ndata['val_mask'])
         elif task == "link":
             train_graph = transforms(graph[0], task="link", k=neg_k)
-            val_graph = transforms(graph[1], task="link", k=1)
             train_loss, val_loss = train_epoch_link(encoder, predictor, train_graph, val_graph, criterion, optimizer)
             scheduler.step()
             # Compute metrics on validation set
@@ -277,13 +281,16 @@ def test(
         predictor (nn.Module): The predictor module.
         graph (dgl.DGLGraph): The input graph.
         task (str, optional): The type of task (e.g., "node"). Defaults to "node".
+        neg_k (int, optional): The number of negative samples to generate for link prediction. Defaults to 1.
     """
     if task == "node":
         test_metrics = evaluate_node(encoder, predictor, graph, graph.ndata['test_mask'])
         print("Test Metrics:")
         pprint(test_metrics)
     elif task == "link":
-        graph = transforms(graph, task="link", k=1)
+        graph = transforms(graph, task="link", k=neg_k*2)
         test_metrics = evaluate_link(encoder, predictor, graph)
         print("Test Metrics:")
         pprint(test_metrics)
+    else:
+        raise ValueError(f"Unsupported task type: {task}")

@@ -86,7 +86,10 @@ def split_edges_for_evaluation(
 
     return mp_g, target_g
 
-def construct_negative_graph(g: dgl.DGLGraph, num_samples: int) -> dgl.DGLGraph:
+def construct_negative_graph(
+        g: dgl.DGLGraph,
+        num_samples: int
+) -> dgl.DGLGraph:
     """Constructs a negative graph for link prediction by sampling non-existent edges.
 
     Args:
@@ -108,7 +111,6 @@ def construct_negative_graph(g: dgl.DGLGraph, num_samples: int) -> dgl.DGLGraph:
     if neg_src.device != device:
         neg_src = neg_src.to(device)
         neg_dst = neg_dst.to(device)
-
     return dgl.graph((neg_src, neg_dst), num_nodes=g.num_nodes(), device=device)
 
 def transforms(graph: dgl.DGLGraph, task: str, k: int = 1) -> dgl.DGLGraph | Tuple[dgl.DGLGraph, dgl.DGLGraph, dgl.DGLGraph]:

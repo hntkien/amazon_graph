@@ -4,7 +4,6 @@ os.environ["DGLBACKEND"] = "pytorch"
 import argparse
 import torch
 import torch.nn as nn
-import torch.nn.functional as F
 import torch.optim as optim
 from models import GNNEncoder, LinearLayer, DotPredictor
 from utils import *
@@ -32,7 +31,9 @@ def main(args):
     encoder = GNNEncoder(
         input_dim=graph.ndata['feat'].shape[1],
         hidden_dim=args.hidden_dim,
+        layer=args.model,
         num_layers=args.num_layers,
+        num_heads=args.num_heads,
         dropout=args.dropout
     ).to(device) 
 
@@ -50,8 +51,8 @@ def main(args):
             val_ratio=edge_splits[1]
         )
         predictor = DotPredictor().to(device)
-        # criterion = compute_binary_cross_entropy
-        criterion = compute_bpr_loss
+        criterion = compute_binary_cross_entropy
+        # criterion = compute_bpr_loss
     else:
         raise ValueError(f"Unsupported task type: {args.task}")
 
@@ -67,7 +68,7 @@ def main(args):
     )
 
     # Log directory 
-    plot_dir = os.path.join(args.output_dir, "plots")
+    plot_dir = os.path.join(args.output_dir, "plots", f"{args.model}")
     os.makedirs(plot_dir, exist_ok=True)
 
     # ========== Visualise the Node Embedding Before Training ========== #
@@ -78,10 +79,10 @@ def main(args):
             tsne(initial_logits, color=graph.ndata['label'].cpu().detach(), untrained=True, save_dir=plot_dir, plot=args.plot)
 
     # ========== Training Loop ========== #
-    ckpt_dir = os.path.join(args.output_dir, "ckpts")
+    ckpt_dir = os.path.join(args.output_dir, "ckpts", f"{args.model}")
     os.makedirs(ckpt_dir, exist_ok=True)
-    encoder_ckpt_path = os.path.join(ckpt_dir, f"best_encoder_{args.task}.pth")
-    predictor_ckpt_path = os.path.join(ckpt_dir, f"best_predictor_{args.task}.pth")
+    encoder_ckpt_path = os.path.join(ckpt_dir, f"best_encoder_{args.task}_{args.model}.pth")
+    predictor_ckpt_path = os.path.join(ckpt_dir, f"best_predictor_{args.task}_{args.model}.pth")
     ckpt_path = {
         "encoder": encoder_ckpt_path,
         "predictor": predictor_ckpt_path
@@ -140,9 +141,11 @@ def argument_parser():
     parser.add_argument("--output_dir", type=str, default="./output", help="Directory to save outputs (models, plots).")
     parser.add_argument("--force_reload", action="store_true", help="Whether to force re-processing of the dataset.")
     parser.add_argument("--task", type=str, default="node", help="Task type (node classification or link prediction)")
+    parser.add_argument("--model", type=str, default="gcn", choices=["gcn", "gat", "sage"], help="GNN model type (e.g., gcn, gat)")
     parser.add_argument("--hidden_dim", type=int, default=64, help="Hidden layer dimension")
     parser.add_argument("--num_layers", type=int, default=2, help="Number of GCN layers")
     parser.add_argument("--dropout", type=float, default=0.5, help="Dropout rate")
+    parser.add_argument("--num_heads", type=int, default=4, help="Number of attention heads for GAT (ignored for GCN)")
     parser.add_argument("--lr", type=float, default=1e-3, help="Learning rate")
     parser.add_argument("--weight_decay", type=float, default=5e-4, help="Weight decay for optimizer")
     parser.add_argument("--epochs", type=int, default=500, help="Number of training epochs")

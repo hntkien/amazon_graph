@@ -2,7 +2,7 @@ import os
 os.environ["DGLBACKEND"] = "pytorch"
 import torch
 import dgl 
-from dgl.nn import GraphConv, GATConv
+from dgl.nn.pytorch.conv import GraphConv, GATConv, SAGEConv
 import torch.nn as nn 
 import torch.nn.functional as F
 
@@ -53,12 +53,27 @@ class GCN(nn.Module):
         """
         super().__init__()
         self.gcn_layers = nn.ModuleList()
-        self.gcn_layers.append(GraphConv(input_dim, hidden_dim, allow_zero_in_degree=True))
+        self.gcn_layers.append(GraphConv(
+            in_feats=input_dim, 
+            out_feats=hidden_dim, 
+            # bias=False,
+            allow_zero_in_degree=True
+        ))
         if num_layers > 2:
             for _ in range(1, num_layers - 1):
-                self.gcn_layers.append(GraphConv(hidden_dim, hidden_dim, allow_zero_in_degree=True))
+                self.gcn_layers.append(GraphConv(
+                    in_feats=hidden_dim, 
+                    out_feats=hidden_dim, 
+                    # bias=False,
+                    allow_zero_in_degree=True
+                ))
         # Output layer
-        self.gcn_layers.append(GraphConv(hidden_dim, output_dim, allow_zero_in_degree=True))
+        self.gcn_layers.append(GraphConv(
+            in_feats=hidden_dim, 
+            out_feats=output_dim, 
+            # bias=False,
+            allow_zero_in_degree=True
+        ))
         self.dropout = nn.Dropout(dropout)
 
     def forward(self, graph: dgl.DGLGraph, feats: torch.Tensor) -> torch.Tensor:
@@ -81,6 +96,149 @@ class GCN(nn.Module):
                 h = self.dropout(h)
         return h
     
+class GAT(nn.Module):
+    def __init__(
+            self, 
+            input_dim: int, 
+            hidden_dim: int, 
+            output_dim: int, 
+            num_layers: int = 2, 
+            num_heads: int = 4, 
+            dropout: float = 0.5
+    ) -> None:
+        """Graph Attention Network (GAT).
+
+        Args:
+            input_dim (int): Input feature dimension.
+            hidden_dim (int): Hidden layer dimension.
+            output_dim (int): Output feature dimension (number of classes).
+            num_layers (int, optional): Number of GAT layers. Defaults to 2.
+            num_heads (int, optional): Number of attention heads. Defaults to 4.
+            dropout (float, optional): Dropout rate. Defaults to 0.5.
+        """
+        super().__init__()
+        self.gat_layers = nn.ModuleList()
+        self.gat_layers.append(GATConv(
+            in_feats=input_dim, 
+            out_feats=hidden_dim // num_heads, 
+            num_heads=num_heads, 
+            allow_zero_in_degree=True, 
+            residual=True,
+            bias=False, 
+            feat_drop=dropout,
+            # attn_drop=dropout, 
+            activation=F.relu
+        ))
+        if num_layers > 2:
+            for _ in range(1, num_layers - 1):
+                self.gat_layers.append(GATConv(
+                    in_feats=hidden_dim, 
+                    out_feats=hidden_dim // num_heads, 
+                    num_heads=num_heads, 
+                    allow_zero_in_degree=True, 
+                    residual=True, 
+                    bias=False, 
+                    feat_drop=dropout,
+                    attn_drop=dropout,
+                    activation=F.relu
+                ))
+        # Output layer: No reisudal, no activation, no dropout
+        self.gat_layers.append(GATConv(
+            in_feats=hidden_dim, 
+            out_feats=output_dim // num_heads, 
+            num_heads=num_heads, 
+            allow_zero_in_degree=True, 
+            residual=False,
+        ))
+        self.dropout = nn.Dropout(dropout)
+
+    def forward(self, graph: dgl.DGLGraph, feats: torch.Tensor) -> torch.Tensor:
+        """Forward pass for GAT.
+
+        Args:
+            graph (dgl.DGLGraph): Input graph.
+            feats (torch.Tensor): Node features.
+        Returns:
+            torch.Tensor: Output logits for each node.
+        """
+        h = feats
+        for i, layer in enumerate(self.gat_layers):
+            h = layer(graph, h)
+            # if i != len(self.gat_layers) - 1:  # No activation or dropout on the last layer
+            #     # Concatenate attention heads for the next layer
+            #     h = h.flatten(1)
+            #     h = F.relu(h)
+            #     h = self.dropout(h)
+            # else:
+            #     h = h.flatten(1)
+            h = h.flatten(1) # Flatten the multi-head output
+        return h
+    
+class GraphSAGE(nn.Module):
+    def __init__(
+            self, 
+            input_dim: int, 
+            hidden_dim: int, 
+            output_dim: int, 
+            num_layers: int = 2, 
+            dropout: float = 0.5
+    ) -> None:
+        """GraphSAGE Encoder.
+
+        Args:
+            input_dim (int): Input feature dimension.
+            hidden_dim (int): Hidden layer dimension.
+            output_dim (int): Output feature dimension (number of classes).
+            num_layers (int, optional): Number of GraphSAGE layers. Defaults to 2.
+            dropout (float, optional): Dropout rate. Defaults to 0.5.
+        """
+        super().__init__()
+        self.sage_layers = nn.ModuleList()
+        self.sage_layers.append(SAGEConv(
+            in_feats=input_dim, 
+            out_feats=hidden_dim, 
+            feat_drop=dropout,
+            # bias=False,
+            activation=F.relu,
+            aggregator_type='gcn', 
+        ))
+        if num_layers > 2:
+            for _ in range(1, num_layers - 1):
+                self.sage_layers.append(SAGEConv(
+                    in_feats=hidden_dim, 
+                    out_feats=hidden_dim, 
+                    feat_drop=dropout,
+                    activation=F.relu,
+                    # bias=False,
+                    aggregator_type='gcn', 
+                ))
+        # Output layer
+        self.sage_layers.append(SAGEConv(
+            in_feats=hidden_dim, 
+            out_feats=output_dim, 
+            # bias=False,
+            aggregator_type='gcn', 
+        ))
+        self.dropout = nn.Dropout(dropout)
+
+    def forward(self, graph: dgl.DGLGraph, feats: torch.Tensor) -> torch.Tensor:
+        """Forward pass for GraphSAGE.
+
+        Args:
+            graph (dgl.DGLGraph): Input graph.
+            feats (torch.Tensor): Node features.
+        Returns:
+            torch.Tensor: Output logits for each node.
+        """
+        h = feats
+        for i, layer in enumerate(self.sage_layers):
+            h = layer(graph, h)
+            # if i != len(self.sage_layers) - 1:  # No activation or dropout on the last layer
+            #     h = F.relu(h)
+            #     h = self.dropout(h)
+        return h
+
+
 class GNNEncoder(nn.Module):
     """
     A link predictor that uses a GCN to compute node embeddings and then applies a dot product for edge prediction.
@@ -89,7 +247,9 @@ class GNNEncoder(nn.Module):
             self, 
             input_dim: int, 
             hidden_dim: int, 
+            layer: str = "gcn",
             num_layers: int = 2, 
+            num_heads: int = 4,
             dropout: float = 0.5
     ) -> None:
         """Graph-based Link Predictor that combines a GCN for node embedding generation with a dot product predictor for link prediction.
@@ -97,18 +257,40 @@ class GNNEncoder(nn.Module):
         Args:
             input_dim (int): Input feature dimension.
             hidden_dim (int): Hidden layer dimension for the GCN.
-            num_layers (int, optional): Number of GCN layers. Defaults to 2.
+            layer (str, optional): Type of GNN to use ("gcn" or "gat"). Defaults to "gcn".
+            num_layers (int, optional): Number of GNN layers. Defaults to 2.
+            num_heads (int, optional): Number of attention heads for GAT. Defaults to 4.
             dropout (float, optional): Dropout rate. Defaults to 0.5.
         """
         super().__init__()
         self.projection = LinearLayer(input_dim, hidden_dim)
-        self.gnn = GCN(
-            input_dim=hidden_dim, 
-            hidden_dim=hidden_dim, 
-            output_dim=hidden_dim, 
-            num_layers=num_layers, 
-            dropout=dropout
-        )
+        if layer == "gcn":
+            self.gnn = GCN(
+                input_dim=hidden_dim, 
+                hidden_dim=hidden_dim, 
+                output_dim=hidden_dim, 
+                num_layers=num_layers, 
+                dropout=dropout
+            )
+        elif layer == "gat":
+            self.gnn = GAT(
+                input_dim=hidden_dim, 
+                hidden_dim=hidden_dim, 
+                output_dim=hidden_dim, 
+                num_layers=num_layers, 
+                dropout=dropout,
+                num_heads=num_heads
+            )
+        elif layer == "sage":
+            self.gnn = GraphSAGE(
+                input_dim=hidden_dim, 
+                hidden_dim=hidden_dim, 
+                output_dim=hidden_dim, 
+                num_layers=num_layers, 
+                dropout=dropout
+            )
+        else:
+            raise ValueError(f"Unsupported GNN layer type: {layer}")
         self.dropout = nn.Dropout(dropout)
 
     def forward(self, graph: dgl.DGLGraph) -> torch.Tensor:

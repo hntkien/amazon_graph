@@ -1,6 +1,13 @@
 import numpy as np 
 import torch 
-from sklearn.metrics import accuracy_score, f1_score, roc_auc_score, average_precision_score
+from sklearn.metrics import (
+    accuracy_score,
+    f1_score,
+    recall_score,
+    roc_auc_score,
+    average_precision_score,
+    precision_score
+)
 from typing import Dict 
 
 # ========== Accuracy Computation ========== #
@@ -57,6 +64,8 @@ def compute_binary_f1_score(
     labels = labels.cpu().numpy()
     return f1_score(labels, preds, average="binary", zero_division=0)
 
+
+# ========== Metrics Computation for Different Tasks ========== #
 def compute_metrics(
         preds: torch.Tensor, 
         labels: torch.Tensor, 
@@ -82,13 +91,16 @@ def compute_metrics(
             "macro_f1": macro_f1
         }
     elif task == "link":
-        f1 = compute_binary_f1_score(preds, labels, threshold=0.5)
+        recall = recall_score(labels.numpy(), preds.numpy() > 0.5, zero_division=0)
         roc = roc_auc_score(labels.numpy(), preds.numpy()) 
-        ap = average_precision_score(labels.numpy(), preds.numpy())
+        # ap = average_precision_score(labels.numpy(), preds.numpy())
+        ap = precision_score(labels.numpy(), preds.numpy() > 0.5, zero_division=0)
+        f1 = compute_binary_f1_score(preds, labels, threshold=0.5)
         return {
-            "f1_score": f1,
+            "recall": recall,
             "roc_auc": roc,
-            "average_precision": ap
+            "ap": ap,
+            "f1_score": f1, 
         }
     else:
         raise ValueError(f"Unsupported task type: {task}")
