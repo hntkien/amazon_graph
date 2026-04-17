@@ -18,6 +18,7 @@ def main(args):
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     print(f"Using device: {device}")
     splits = (0.24, 0.06, 0.7)  # Train, Validation, Test splits
+    edge_splits = (0.7, 0.15, 0.15)
 
     # ========== Load Dataset and Prepare Graph ========== #
     dataset = AmazonComputersDataset(
@@ -27,6 +28,7 @@ def main(args):
         force_reload=args.force_reload
     )
     graph = dataset[0]
+    # graph = remove_isolated_nodes(graph)
     encoder = GNNEncoder(
         input_dim=graph.ndata['feat'].shape[1],
         hidden_dim=args.hidden_dim,
@@ -36,16 +38,20 @@ def main(args):
 
     # ========== Initialize Model, Loss Function, and Optimizer ========== #
     if args.task == "node":
-        graph = transforms(remove_isolated_nodes(graph))
-        graph = graph.to(device)
+        graph = transforms(graph, task="node")
         predictor = LinearLayer(args.hidden_dim, dataset.num_classes).to(device)
         criterion = nn.CrossEntropyLoss()
 
     elif args.task == "link":
         # Initialize link prediction model and loss function
-        train_g, val_g, test_g = create_inductive_node_splits(graph, train_ratio=0.7, val_ratio=0.15)
+        train_g, val_g, test_g = create_inductive_node_splits(
+            g=graph, 
+            train_ratio=edge_splits[0], 
+            val_ratio=edge_splits[1]
+        )
         predictor = DotPredictor().to(device)
-        criterion = compute_binary_cross_entropy
+        # criterion = compute_binary_cross_entropy
+        criterion = compute_bpr_loss
     else:
         raise ValueError(f"Unsupported task type: {args.task}")
 
@@ -65,10 +71,11 @@ def main(args):
     os.makedirs(plot_dir, exist_ok=True)
 
     # ========== Visualise the Node Embedding Before Training ========== #
-    with torch.no_grad():
-        encoder.eval()
-        initial_logits = encoder(graph)
-        tsne(initial_logits, color=graph.ndata['label'].cpu().detach(), untrained=True, save_dir=plot_dir, plot=args.plot)
+    if args.task == "node":
+        with torch.no_grad():
+            encoder.eval()
+            initial_logits = encoder(graph)
+            tsne(initial_logits, color=graph.ndata['label'].cpu().detach(), untrained=True, save_dir=plot_dir, plot=args.plot)
 
     # ========== Training Loop ========== #
     ckpt_dir = os.path.join(args.output_dir, "ckpts")
@@ -79,9 +86,10 @@ def main(args):
         "encoder": encoder_ckpt_path,
         "predictor": predictor_ckpt_path
     }
+
     train_losses, val_losses, train_metrics, val_metrics = train(
         model=(encoder, predictor),
-        graph=graph,
+        graph=(train_g.to(device), val_g.to(device)) if args.task == "link" else graph.to(device),
         criterion=criterion,
         optimizer=optimizer,
         scheduler=scheduler,
@@ -89,7 +97,8 @@ def main(args):
         task=args.task,
         ckpt_path=ckpt_path,
         target_metric=args.target_metric,
-        patience=args.patience
+        patience=args.patience,
+        neg_k=args.neg_k
     )
 
     # ========== Visulise the Training Progress ========== #
@@ -114,11 +123,16 @@ def main(args):
     encoder.load_state_dict(torch.load(ckpt_path["encoder"], weights_only=True, map_location=device))
     predictor.load_state_dict(torch.load(ckpt_path["predictor"], weights_only=True, map_location=device))
     # Visualise the node embedding after training
-    with torch.no_grad():
-        encoder.eval()
-        final_logits = encoder(graph)
-        tsne(final_logits, color=graph.ndata['label'].cpu().detach(), untrained=False, save_dir=plot_dir, plot=args.plot)
-    test(encoder, predictor, graph, task=args.task)
+    if args.task == "node":
+        with torch.no_grad():
+            encoder.eval()
+            final_logits = encoder(graph)
+            tsne(final_logits, color=graph.ndata['label'].cpu().detach(), untrained=False, save_dir=plot_dir, plot=args.plot)
+        test(encoder, predictor, graph, task=args.task)
+    elif args.task == "link":
+        test(encoder, predictor, test_g.to(device), task=args.task, neg_k=args.neg_k)
+    else:
+        raise ValueError(f"Unsupported task type: {args.task}")
 
 def argument_parser():
     parser = argparse.ArgumentParser(description="Training and Evaluation Script for Graph Neural Networks on Amazon Computers Dataset")
@@ -136,6 +150,7 @@ def argument_parser():
     parser.add_argument("--target_metric", type=str, default="accuracy", help="Metric to monitor for early stopping")
     parser.add_argument("--seed", type=int, default=42, help="Random seed for reproducibility")
     parser.add_argument("--plot", action="store_true", help="Whether to display plots during training.")
+    parser.add_argument("--neg_k", type=int, default=4, help="Number of negatives per positive edge (link task only)")
     return parser.parse_args()
 
 if __name__ == "__main__":

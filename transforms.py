@@ -1,6 +1,5 @@
 import torch 
 import dgl 
-import numpy as np 
 from typing import Tuple 
 
 def remove_isolated_nodes(graph: dgl.DGLGraph) -> dgl.DGLGraph:
@@ -20,21 +19,6 @@ def remove_isolated_nodes(graph: dgl.DGLGraph) -> dgl.DGLGraph:
     isolated_nodes = torch.where(num_neighbors == 0)[0]
     # Remove isolated nodes from the graph
     graph = dgl.remove_nodes(graph, isolated_nodes)
-    return graph
-
-def transforms(graph: dgl.DGLGraph) -> dgl.DGLGraph:
-    """Apply transformations to the graph.
-
-    Args:
-        graph (dgl.DGLGraph): Input graph.
-
-    Returns:
-        dgl.DGLGraph: Transformed graph.
-    """
-    # Example transformation: add reverse edges
-    # graph = remove_isolated_nodes(graph)
-    graph = dgl.add_reverse_edges(graph)
-    graph = dgl.add_self_loop(graph)
     return graph
 
 def create_inductive_node_splits(
@@ -86,37 +70,69 @@ def split_edges_for_evaluation(
     """
     u, v = g.edges() 
     num_edges = g.num_edges()
-    eids = np.random.permutation(np.arange(num_edges)) 
+    if num_edges == 0:
+        raise ValueError("Graph has no edges to split.")
+    eids = torch.randperm(num_edges, device=u.device)
 
-    target_size = int(num_edges * target_ratio) 
+    target_size = int(num_edges * target_ratio)
     target_eids = eids[:target_size]
 
     # Remove target edges to prevent data leakage during embedidng generation 
     mp_g = dgl.remove_edges(g, target_eids)
-    # mp_g = remove_isolated_nodes(mp_g)
-    mp_g = transforms(mp_g)
 
     # Create a graph exclusively holding the positive links 
     target_u, target_v = u[target_eids], v[target_eids]
-    target_g = dgl.graph((target_u, target_v), num_nodes=g.num_nodes())
+    target_g = dgl.graph((target_u, target_v), num_nodes=g.num_nodes(), device=g.device)
 
     return mp_g, target_g
 
-def construct_negative_graph(g: dgl.DGLGraph, k: int = 1) -> dgl.DGLGraph:
+def construct_negative_graph(g: dgl.DGLGraph, num_samples: int) -> dgl.DGLGraph:
     """Constructs a negative graph for link prediction by sampling non-existent edges.
 
     Args:
         g (dgl.DGLGraph): The input graph.
-        k (int): The number of negative samples to generate per positive edge.
+        num_samples (int): The number of negative samples to generate.
 
     Returns:
         dgl.DGLGraph: A graph containing the negative edges.
     """
-    src, dst = g.edges() 
-    num_nodes = g.num_nodes() 
+    if num_samples <= 0:
+        raise ValueError("num_samples must be positive.")
+    device = g.device
 
-    # For every source node, randomly sample `k` destination nodes 
-    neg_src = src.repeat_interleave(k)
-    neg_dst = torch.randint(0, num_nodes, (len(neg_src),))
+    neg_src, neg_dst = dgl.sampling.global_uniform_negative_sampling(
+        g,
+        num_samples=num_samples,
+        replace=True,
+    )
+    if neg_src.device != device:
+        neg_src = neg_src.to(device)
+        neg_dst = neg_dst.to(device)
 
-    return dgl.graph((neg_src, neg_dst), num_nodes=num_nodes)
+    return dgl.graph((neg_src, neg_dst), num_nodes=g.num_nodes(), device=device)
+
+def transforms(graph: dgl.DGLGraph, task: str, k: int = 1) -> dgl.DGLGraph | Tuple[dgl.DGLGraph, dgl.DGLGraph, dgl.DGLGraph]:
+    """Apply transformations to the graph.
+
+    Args:
+        graph (dgl.DGLGraph): Input graph.
+        task (str): The type of task (e.g., "node", "link").
+        k (int, optional): The number of negative samples per positive edge. Defaults to 1.
+
+    Returns:
+        dgl.DGLGraph | Tuple[dgl.DGLGraph, dgl.DGLGraph, dgl.DGLGraph]: Transformed graph(s).
+    """
+    # Example transformation: add reverse edges
+    # graph = remove_isolated_nodes(graph)
+    if task == "node":
+        graph = remove_isolated_nodes(graph)
+        graph = dgl.add_reverse_edges(graph)
+        graph = dgl.add_self_loop(graph)
+    elif task == "link":
+        mp_g, target_g = split_edges_for_evaluation(graph, target_ratio=0.2)
+        num_pos = target_g.num_edges()
+        neg_g = construct_negative_graph(graph, num_samples=num_pos * k)
+        mp_g = dgl.add_reverse_edges(mp_g)
+        mp_g = dgl.add_self_loop(mp_g)
+        graph = (mp_g, target_g, neg_g)
+    return graph

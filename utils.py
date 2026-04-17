@@ -3,7 +3,7 @@ import random
 import numpy as np
 import torch
 import dgl 
-from typing import Any
+from typing import Any, Optional
 
 def compute_binary_cross_entropy(
         pos_score: torch.Tensor, 
@@ -18,12 +18,47 @@ def compute_binary_cross_entropy(
     Returns:
         torch.Tensor: The computed binary cross-entropy loss.
     """
+    pos_score = pos_score.view(-1)
+    neg_score = neg_score.view(-1)
     # Create labels: 1 for positive edges, 0 for negative edges
     labels = torch.cat([torch.ones_like(pos_score), torch.zeros_like(neg_score)], dim=0)
     # Concatenate scores for positive and negative edges
     scores = torch.cat([pos_score, neg_score], dim=0)
     # Compute binary cross-entropy loss
     loss = torch.nn.functional.binary_cross_entropy_with_logits(scores, labels)
+    return loss
+
+def compute_bpr_loss(
+        pos_score: torch.Tensor, 
+        neg_score: torch.Tensor, 
+        k: Optional[int] = None
+) -> torch.Tensor:
+    """Compute Bayesian Personalized Ranking (BPR) loss for link prediction.
+
+    Args:
+        pos_score (torch.Tensor): Predicted scores for positive edges.
+        neg_score (torch.Tensor): Predicted scores for negative edges.
+        k (int, optional): Number of negative samples per positive edge. If not
+            provided, it is inferred from the score lengths.
+
+    Returns:
+        torch.Tensor: The computed BPR loss.
+    """
+    pos_score = pos_score.view(-1)
+    neg_score = neg_score.view(-1)
+    if pos_score.numel() == 0 or neg_score.numel() == 0:
+        raise ValueError("pos_score and neg_score must be non-empty.")
+    inferred_k = neg_score.numel() // pos_score.numel()
+    if k is None:
+        k = inferred_k
+    if pos_score.numel() * k != neg_score.numel():
+        raise ValueError(
+            "neg_score length must be a multiple of pos_score length; "
+            f"got pos={pos_score.numel()}, neg={neg_score.numel()}, k={k}."
+        )
+    # BPR loss encourages positive edges to have higher scores than negative edges
+    neg_score = neg_score.view(-1, k).mean(dim=1)
+    loss = torch.mean(-torch.nn.LogSigmoid()(pos_score - neg_score))
     return loss
 
 

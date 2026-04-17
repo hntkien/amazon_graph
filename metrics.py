@@ -1,6 +1,7 @@
 import numpy as np 
 import torch 
-from sklearn.metrics import accuracy_score, f1_score 
+from sklearn.metrics import accuracy_score, f1_score, roc_auc_score, average_precision_score
+from typing import Dict 
 
 # ========== Accuracy Computation ========== #
 def compute_accuracy(preds: torch.Tensor, labels: torch.Tensor) -> float:
@@ -36,11 +37,31 @@ def compute_f1_score(
     labels = labels.cpu().numpy()
     return f1_score(labels, preds, average=average, zero_division=0)
 
+def compute_binary_f1_score(
+        probs: torch.Tensor,
+        labels: torch.Tensor,
+        threshold: float = 0.5
+) -> float:
+    """Compute F1 score for binary link prediction.
+
+    Args:
+        probs (torch.Tensor): Predicted probabilities for positive edges.
+        labels (torch.Tensor): Binary labels (0/1).
+        threshold (float, optional): Threshold to convert probabilities to labels.
+            Defaults to 0.5.
+
+    Returns:
+        float: F1 score.
+    """
+    preds = (probs > threshold).cpu().numpy()
+    labels = labels.cpu().numpy()
+    return f1_score(labels, preds, average="binary", zero_division=0)
+
 def compute_metrics(
         preds: torch.Tensor, 
         labels: torch.Tensor, 
         task: str
-) -> dict:
+) -> Dict[str, float]:
     """Compute multiple evaluation metrics for a task.
 
     Args:
@@ -49,7 +70,7 @@ def compute_metrics(
         task (str): The type of task (e.g., "node_classification").
 
     Returns:
-        dict: A dictionary containing computed metrics (accuracy and F1 score).
+        Dict[str, float]: A dictionary containing computed metrics (accuracy and F1 score).
     """
     if task == "node":
         accuracy = compute_accuracy(preds, labels)
@@ -61,6 +82,13 @@ def compute_metrics(
             "macro_f1": macro_f1
         }
     elif task == "link":
-        pass
+        f1 = compute_binary_f1_score(preds, labels, threshold=0.5)
+        roc = roc_auc_score(labels.numpy(), preds.numpy()) 
+        ap = average_precision_score(labels.numpy(), preds.numpy())
+        return {
+            "f1_score": f1,
+            "roc_auc": roc,
+            "average_precision": ap
+        }
     else:
         raise ValueError(f"Unsupported task type: {task}")

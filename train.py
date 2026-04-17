@@ -9,7 +9,7 @@ from collections import defaultdict
 from tqdm import tqdm 
 from typing import Tuple, Dict
 from metrics import compute_metrics
-from transforms import construct_negative_graph, split_edges_for_evaluation
+from transforms import transforms
 
 def train_epoch_node(
         encoder: nn.Module, 
@@ -99,28 +99,26 @@ def evaluate_node(
         masks = masks.bool()
     preds = get_task_outputs(logits[masks], task="node")
     labels = graph.ndata['label'][masks]
-    metrics = compute_metrics(preds, labels, task="node")
+    metrics = compute_metrics(preds.cpu(), labels.cpu(), task="node")
     return metrics
 
 def train_epoch_link(
         encoder: nn.Module, 
         predictor: nn.Module,
-        train_graph: dgl.DGLGraph,
-        val_graph: dgl.DGLGraph,
+        train_graph: Tuple[dgl.DGLGraph, dgl.DGLGraph, dgl.DGLGraph],
+        val_graph: Tuple[dgl.DGLGraph, dgl.DGLGraph, dgl.DGLGraph],
         criterion: callable, 
         optimizer: optim.Optimizer, 
-        k: int = 1
 ) -> Tuple[float, float]:
     """Train the link prediction model for one epoch.
 
     Args:
         encoder (nn.Module): The GCN encoder to compute node embeddings.
         predictor (nn.Module): The predictor to compute edge scores from node embeddings.
-        train_graph (dgl.DGLGraph): The training graph.
-        val_graph (dgl.DGLGraph): The validation graph.
+        train_graph (Tuple[dgl.DGLGraph, dgl.DGLGraph, dgl.DGLGraph]): The training graph.
+        val_graph (Tuple[dgl.DGLGraph, dgl.DGLGraph, dgl.DGLGraph]): The validation graph.
         criterion (callable): The loss function for link prediction.
         optimizer (optim.Optimizer): The optimizer for updating model parameters.
-        k (int, optional): The number of negative samples per positive edge. Defaults to 1.
 
     Returns:
         Tuple[float, float]: A tuple containing the average training and validation losses for the epoch.
@@ -130,9 +128,8 @@ def train_epoch_link(
     predictor.train()
     optimizer.zero_grad()
     # Forward pass
-    train_mp_g, train_target_g = split_edges_for_evaluation(train_graph, target_ratio=0.2)
-    train_neg_g = construct_negative_graph(train_mp_g, k=k)
-    h_train = encoder(train_mp_g, train_mp_g.ndata["feat"])
+    train_mp_g, train_target_g, train_neg_g = train_graph
+    h_train = encoder(train_mp_g)
     train_pos_score = predictor(train_target_g, h_train)
     train_neg_score = predictor(train_neg_g, h_train)
     train_loss = criterion(train_pos_score, train_neg_score)
@@ -142,14 +139,43 @@ def train_epoch_link(
     optimizer.step()
 
     with torch.no_grad():
-        val_mp_g, val_target_g = split_edges_for_evaluation(val_graph, target_ratio=0.2)
-        val_neg_g = construct_negative_graph(val_mp_g, k=1)
-        h_val = encoder(val_mp_g, val_mp_g.ndata["feat"])
+        val_mp_g, val_target_g, val_neg_g = val_graph
+        h_val = encoder(val_mp_g)
         val_pos_score = predictor(val_target_g, h_val)
         val_neg_score = predictor(val_neg_g, h_val)
         val_loss = criterion(val_pos_score, val_neg_score)
 
     return train_loss.item(), val_loss.item()
+
+@torch.no_grad()
+def evaluate_link(
+        encoder: nn.Module,
+        predictor: nn.Module, 
+        graph: dgl.DGLGraph,
+) -> Dict[str, float]:
+    """Evaluate the link prediction model on the validation set.
+
+    Args:
+        encoder (nn.Module): The encoder module.
+        predictor (nn.Module): The predictor module.
+        graph (dgl.DGLGraph): The input graph.
+
+    Returns:
+        dict: A dictionary containing evaluation metrics for link prediction.
+    """
+    encoder.eval()
+    predictor.eval()
+    # Implement link prediction evaluation logic here
+    mp_g, target_g, neg_g = graph
+    h = encoder(mp_g)
+    pos_logits = predictor(target_g, h)
+    neg_logits = predictor(neg_g, h)
+    pos_probs = get_task_outputs(pos_logits, task="link")
+    neg_probs = get_task_outputs(neg_logits, task="link")
+    labels = torch.cat([torch.ones_like(pos_probs), torch.zeros_like(neg_probs)]).cpu()
+    preds = torch.cat([pos_probs, neg_probs]).cpu()
+    metrics = compute_metrics(preds, labels, task="link")
+    return metrics
 
 
 def train(
@@ -177,6 +203,7 @@ def train(
     task = kwargs.get("task", "node")
     ckpt_path = kwargs.get("ckpt_path", "./best_model.pth")
     target_metric = kwargs.get("target_metric", "accuracy")
+    neg_k = kwargs.get("neg_k", 1)
     encoder, predictor = model
 
     # Initialize tracking variables
@@ -194,6 +221,14 @@ def train(
             # Compute metrics on validation set
             train_metric = evaluate_node(encoder, predictor, graph, graph.ndata['train_mask'])
             val_metric = evaluate_node(encoder, predictor, graph, graph.ndata['val_mask'])
+        elif task == "link":
+            train_graph = transforms(graph[0], task="link", k=neg_k)
+            val_graph = transforms(graph[1], task="link", k=1)
+            train_loss, val_loss = train_epoch_link(encoder, predictor, train_graph, val_graph, criterion, optimizer)
+            scheduler.step()
+            # Compute metrics on validation set
+            train_metric = evaluate_link(encoder, predictor, train_graph)
+            val_metric = evaluate_link(encoder, predictor, val_graph)
         
         train_losses.append(train_loss)
         val_losses.append(val_loss)
@@ -232,7 +267,8 @@ def test(
         encoder: nn.Module,
         predictor: nn.Module,
         graph: dgl.DGLGraph,
-        task: str = "node"
+        task: str = "node",
+        neg_k: int = 1
 ) -> None:
     """Final Evaluation of the model on the test set.
 
@@ -247,4 +283,7 @@ def test(
         print("Test Metrics:")
         pprint(test_metrics)
     elif task == "link":
-        pass
+        graph = transforms(graph, task="link", k=1)
+        test_metrics = evaluate_link(encoder, predictor, graph)
+        print("Test Metrics:")
+        pprint(test_metrics)

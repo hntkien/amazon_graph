@@ -102,7 +102,7 @@ class GNNEncoder(nn.Module):
         """
         super().__init__()
         self.projection = LinearLayer(input_dim, hidden_dim)
-        self.gcn = GCN(
+        self.gnn = GCN(
             input_dim=hidden_dim, 
             hidden_dim=hidden_dim, 
             output_dim=hidden_dim, 
@@ -115,7 +115,7 @@ class GNNEncoder(nn.Module):
         h = graph.ndata['feat']
         h = F.relu(self.projection(h))
         h = self.dropout(h)
-        h = self.gcn(graph, h)
+        h = self.gnn(graph, h)
         return h
 
 class DotPredictor(nn.Module):
