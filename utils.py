@@ -25,7 +25,14 @@ def compute_binary_cross_entropy(
     # Concatenate scores for positive and negative edges
     scores = torch.cat([pos_score, neg_score], dim=0)
     # Compute binary cross-entropy loss
-    loss = torch.nn.functional.binary_cross_entropy_with_logits(scores, labels, pos_weight=torch.tensor(neg_score.numel() / pos_score.numel()))
+    if pos_score.numel() == 0:
+        raise ValueError("pos_score must be non-empty.")
+    pos_weight = torch.tensor(
+        float(neg_score.numel()) / float(pos_score.numel()),
+        device=scores.device,
+        dtype=scores.dtype,
+    )
+    loss = torch.nn.functional.binary_cross_entropy_with_logits(scores, labels, pos_weight=pos_weight)
     return loss
 
 def compute_bpr_loss(

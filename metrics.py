@@ -1,4 +1,3 @@
-import numpy as np 
 import torch 
 from sklearn.metrics import (
     accuracy_score,
@@ -6,7 +5,7 @@ from sklearn.metrics import (
     recall_score,
     roc_auc_score,
     average_precision_score,
-    precision_score
+    precision_score,
 )
 from typing import Dict 
 
@@ -64,12 +63,12 @@ def compute_binary_f1_score(
     labels = labels.cpu().numpy()
     return f1_score(labels, preds, average="binary", zero_division=0)
 
-
 # ========== Metrics Computation for Different Tasks ========== #
 def compute_metrics(
         preds: torch.Tensor, 
         labels: torch.Tensor, 
-        task: str
+        task: str,
+        threshold: float = 0.5
 ) -> Dict[str, float]:
     """Compute multiple evaluation metrics for a task.
 
@@ -91,13 +90,18 @@ def compute_metrics(
             "macro_f1": macro_f1
         }
     elif task == "link":
-        recall = recall_score(labels.numpy(), preds.numpy() > 0.5, zero_division=0)
-        roc = roc_auc_score(labels.numpy(), preds.numpy()) 
-        # ap = average_precision_score(labels.numpy(), preds.numpy())
-        ap = precision_score(labels.numpy(), preds.numpy() > 0.5, zero_division=0)
-        f1 = compute_binary_f1_score(preds, labels, threshold=0.5)
+        y_true = labels.cpu().numpy()
+        y_score = preds.cpu().numpy()
+        y_pred = y_score > threshold
+
+        recall = recall_score(y_true, y_pred, zero_division=0)
+        precision = precision_score(y_true, y_pred, zero_division=0)
+        roc = roc_auc_score(y_true, y_score)
+        ap = average_precision_score(y_true, y_score)
+        f1 = compute_binary_f1_score(preds, labels, threshold=threshold)
         return {
             "recall": recall,
+            "precision": precision,
             "roc_auc": roc,
             "ap": ap,
             "f1_score": f1, 

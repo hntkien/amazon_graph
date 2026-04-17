@@ -152,6 +152,7 @@ def evaluate_link(
         encoder: nn.Module,
         predictor: nn.Module, 
         graph: dgl.DGLGraph,
+        threshold: float = 0.5,
 ) -> Dict[str, float]:
     """Evaluate the link prediction model on the validation set.
 
@@ -159,7 +160,7 @@ def evaluate_link(
         encoder (nn.Module): The encoder module.
         predictor (nn.Module): The predictor module.
         graph (dgl.DGLGraph): The input graph.
-
+        threshold (float, optional): The threshold for converting probabilities to binary predictions. Defaults to 0.5.
     Returns:
         dict: A dictionary containing evaluation metrics for link prediction.
     """
@@ -174,7 +175,7 @@ def evaluate_link(
     neg_probs = get_task_outputs(neg_logits, task="link")
     labels = torch.cat([torch.ones_like(pos_probs), torch.zeros_like(neg_probs)]).cpu()
     preds = torch.cat([pos_probs, neg_probs]).cpu()
-    metrics = compute_metrics(preds, labels, task="link")
+    metrics = compute_metrics(preds, labels, task="link", threshold=threshold)
     return metrics
 
 
@@ -184,6 +185,7 @@ def train(
         criterion: nn.Module, 
         optimizer: optim.Optimizer, 
         scheduler: optim.lr_scheduler._LRScheduler,
+        eval_neg_multiplier: int = 3,
         **kwargs
 ) -> Tuple[list, list, Dict[str, list], Dict[str, list]]:
     """Train the model for a specified number of epochs.
@@ -210,12 +212,13 @@ def train(
     train_losses, val_losses = [], []
     train_metrics, val_metrics = defaultdict(list), defaultdict(list)
     best_metric = float('-inf')
+    best_epoch = 0
     patience_counter = 0 
 
     val_graph = None
     if task == "link":
         # Fix validation split/negatives for stable early stopping
-        val_graph = transforms(graph[1], task="link", k=neg_k*2)
+        val_graph = transforms(graph[1], task="link", k=neg_k*eval_neg_multiplier)
 
     iterator = tqdm(range(1, epochs + 1), desc="Training", leave=False)
 
@@ -245,6 +248,7 @@ def train(
         current_metric = val_metric.get(target_metric, 0)
         if current_metric > best_metric:
             best_metric = current_metric
+            best_epoch = epoch
             patience_counter = 0
             torch.save(encoder.state_dict(), ckpt_path["encoder"])
             torch.save(predictor.state_dict(), ckpt_path["predictor"])
@@ -263,7 +267,7 @@ def train(
             print(f"Early stopping triggered at epoch {epoch}")
             break
     
-    print(f"Best {target_metric}: {best_metric:.4f} at epoch {epoch+1-patience_counter}")
+    print(f"Best {target_metric}: {best_metric:.4f} at epoch {best_epoch}")
 
     return train_losses, val_losses, train_metrics, val_metrics
 
@@ -272,7 +276,9 @@ def test(
         predictor: nn.Module,
         graph: dgl.DGLGraph,
         task: str = "node",
-        neg_k: int = 1
+        neg_k: int = 1,
+        eval_neg_multiplier: int = 3,
+        threshold: float = 0.5
 ) -> None:
     """Final Evaluation of the model on the test set.
 
@@ -282,14 +288,16 @@ def test(
         graph (dgl.DGLGraph): The input graph.
         task (str, optional): The type of task (e.g., "node"). Defaults to "node".
         neg_k (int, optional): The number of negative samples to generate for link prediction. Defaults to 1.
+        eval_neg_multiplier (int, optional): The multiplier for the number of negative samples to generate for evaluation. Defaults to 3.
+        threshold (float, optional): The threshold for converting probabilities to binary predictions. Defaults to 0.5.
     """
     if task == "node":
         test_metrics = evaluate_node(encoder, predictor, graph, graph.ndata['test_mask'])
         print("Test Metrics:")
         pprint(test_metrics)
     elif task == "link":
-        graph = transforms(graph, task="link", k=neg_k*2)
-        test_metrics = evaluate_link(encoder, predictor, graph)
+        graph = transforms(graph, task="link", k=neg_k * eval_neg_multiplier)
+        test_metrics = evaluate_link(encoder, predictor, graph, threshold=threshold)
         print("Test Metrics:")
         pprint(test_metrics)
     else:

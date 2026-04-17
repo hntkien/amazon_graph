@@ -72,10 +72,21 @@ def split_edges_for_evaluation(
     num_edges = g.num_edges()
     if num_edges == 0:
         raise ValueError("Graph has no edges to split.")
-    eids = torch.randperm(num_edges, device=u.device)
 
-    target_size = int(num_edges * target_ratio)
-    target_eids = eids[:target_size]
+    # Split at undirected-pair level so that (u, v) and (v, u) are held out together.
+    pair_u = torch.minimum(u, v)
+    pair_v = torch.maximum(u, v)
+    pairs = torch.stack([pair_u, pair_v], dim=1)
+    unique_pairs, pair_inverse = torch.unique(pairs, dim=0, return_inverse=True)
+
+    num_pairs = unique_pairs.shape[0]
+    if num_pairs == 0:
+        raise ValueError("Graph has no valid edge pairs to split.")
+    target_size = max(1, int(num_pairs * target_ratio))
+
+    target_pair_ids = torch.randperm(num_pairs, device=u.device)[:target_size]
+    target_mask = torch.isin(pair_inverse, target_pair_ids)
+    target_eids = torch.nonzero(target_mask, as_tuple=False).view(-1)
 
     # Remove target edges to prevent data leakage during embedidng generation 
     mp_g = dgl.remove_edges(g, target_eids)

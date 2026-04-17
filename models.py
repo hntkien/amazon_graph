@@ -11,6 +11,7 @@ class LinearLayer(nn.Module):
             self, 
             input_dim: int,
             output_dim: int,
+            num_layers: int = 2,
     ) -> None:
         """Feature Projection Layer. 
 
@@ -19,8 +20,16 @@ class LinearLayer(nn.Module):
             output_dim (int): Output feature dimension.
         """
         super().__init__()
-        self.linear = nn.Linear(input_dim, output_dim)
-        nn.init.xavier_uniform_(self.linear.weight)
+        self.layers = nn.ModuleList()
+        self.layers.append(nn.Linear(input_dim, output_dim))
+        for _ in range(1, num_layers):
+            self.layers.append(nn.Linear(output_dim, output_dim))
+
+        # self.linear = nn.Linear(input_dim, output_dim)
+        # nn.init.xavier_uniform_(self.linear.weight)
+        for layer in self.layers:
+            nn.init.xavier_uniform_(layer.weight)
+        # self.dropout = nn.Dropout(0.5)
 
     def forward(self, feats: torch.Tensor) -> torch.Tensor:
         """Forward pass for feature processing.
@@ -31,8 +40,15 @@ class LinearLayer(nn.Module):
         Returns:
             torch.Tensor: Processed features.
         """
-        return self.linear(feats) 
-    
+        if len(self.layers) == 1:
+            return self.layers[0](feats)
+        else:
+            for layer in self.layers[:-1]:
+                feats = F.relu(layer(feats))
+                # feats = self.dropout(feats)
+            feats = self.layers[-1](feats)
+            return feats
+
 class GCN(nn.Module):
     def __init__(
             self, 
@@ -56,7 +72,7 @@ class GCN(nn.Module):
         self.gcn_layers.append(GraphConv(
             in_feats=input_dim, 
             out_feats=hidden_dim, 
-            # bias=False,
+            bias=False,
             allow_zero_in_degree=True
         ))
         if num_layers > 2:
@@ -64,14 +80,14 @@ class GCN(nn.Module):
                 self.gcn_layers.append(GraphConv(
                     in_feats=hidden_dim, 
                     out_feats=hidden_dim, 
-                    # bias=False,
+                    bias=False,
                     allow_zero_in_degree=True
                 ))
         # Output layer
         self.gcn_layers.append(GraphConv(
             in_feats=hidden_dim, 
             out_feats=output_dim, 
-            # bias=False,
+            bias=False,
             allow_zero_in_degree=True
         ))
         self.dropout = nn.Dropout(dropout)
@@ -124,10 +140,10 @@ class GAT(nn.Module):
             num_heads=num_heads, 
             allow_zero_in_degree=True, 
             residual=True,
-            bias=False, 
-            feat_drop=dropout,
+            # bias=False, 
+            # feat_drop=dropout,
             # attn_drop=dropout, 
-            activation=F.relu
+            # activation=F.relu
         ))
         if num_layers > 2:
             for _ in range(1, num_layers - 1):
@@ -137,10 +153,10 @@ class GAT(nn.Module):
                     num_heads=num_heads, 
                     allow_zero_in_degree=True, 
                     residual=True, 
-                    bias=False, 
-                    feat_drop=dropout,
-                    attn_drop=dropout,
-                    activation=F.relu
+                    # bias=False, 
+                    # feat_drop=dropout,
+                    # attn_drop=dropout,
+                    # activation=F.relu
                 ))
         # Output layer: No reisudal, no activation, no dropout
         self.gat_layers.append(GATConv(
@@ -164,14 +180,14 @@ class GAT(nn.Module):
         h = feats
         for i, layer in enumerate(self.gat_layers):
             h = layer(graph, h)
-            # if i != len(self.gat_layers) - 1:  # No activation or dropout on the last layer
-            #     # Concatenate attention heads for the next layer
-            #     h = h.flatten(1)
-            #     h = F.relu(h)
-            #     h = self.dropout(h)
-            # else:
-            #     h = h.flatten(1)
-            h = h.flatten(1) # Flatten the multi-head output
+            if i != len(self.gat_layers) - 1:  # No activation or dropout on the last layer
+                # Concatenate attention heads for the next layer
+                h = h.flatten(1)
+                h = F.relu(h)
+                h = self.dropout(h)
+            else:
+                h = h.flatten(1)
+            # h = h.flatten(1) # Flatten the multi-head output
         return h
     
 class GraphSAGE(nn.Module):
@@ -200,7 +216,7 @@ class GraphSAGE(nn.Module):
             feat_drop=dropout,
             # bias=False,
             activation=F.relu,
-            aggregator_type='gcn', 
+            aggregator_type='mean', 
         ))
         if num_layers > 2:
             for _ in range(1, num_layers - 1):
@@ -210,14 +226,14 @@ class GraphSAGE(nn.Module):
                     feat_drop=dropout,
                     activation=F.relu,
                     # bias=False,
-                    aggregator_type='gcn', 
+                    aggregator_type='mean', 
                 ))
         # Output layer
         self.sage_layers.append(SAGEConv(
             in_feats=hidden_dim, 
             out_feats=output_dim, 
             # bias=False,
-            aggregator_type='gcn', 
+            aggregator_type='mean', 
         ))
         self.dropout = nn.Dropout(dropout)
 
@@ -263,7 +279,7 @@ class GNNEncoder(nn.Module):
             dropout (float, optional): Dropout rate. Defaults to 0.5.
         """
         super().__init__()
-        self.projection = LinearLayer(input_dim, hidden_dim)
+        self.projection = LinearLayer(input_dim, hidden_dim, num_layers=1)
         if layer == "gcn":
             self.gnn = GCN(
                 input_dim=hidden_dim, 
@@ -305,10 +321,40 @@ class DotPredictor(nn.Module):
     An edge predictor utilising the dot product of incident node embedidngs.
     """
     def forward(self, graph: dgl.DGLGraph, h: torch.Tensor) -> torch.Tensor:
+        h = F.normalize(h, p=2, dim=1)
         with graph.local_scope():
             graph.ndata['h'] = h
             graph.apply_edges(dgl.function.u_dot_v('h', 'h', 'score'))
             return graph.edata['score'].squeeze()
-        
+
+class MLPPredictor(nn.Module):
+    """An edge scorer that uses an MLP on pairwise node embeddings."""
+    def __init__(self, hidden_dim: int, dropout: float = 0.2) -> None:
+        super().__init__()
+        self.mlp = nn.Sequential(
+            nn.Linear(hidden_dim*4, hidden_dim),
+            nn.ReLU(),
+            # nn.Dropout(dropout),
+            nn.Linear(hidden_dim, 1),
+        )
+
+    def forward(self, graph: dgl.DGLGraph, h: torch.Tensor) -> torch.Tensor:
+        h = F.normalize(h, p=2, dim=1)
+        with graph.local_scope():
+            graph.ndata['h'] = h
+
+            def apply_mlp(edges):
+                h_u = edges.src['h']
+                h_v = edges.dst['h']
+                features = torch.cat(
+                    [h_u, h_v, torch.abs(h_u - h_v), h_u * h_v],
+                    dim=1
+                )
+                score = self.mlp(features).squeeze(1)
+                return {'score': score}
+
+            graph.apply_edges(apply_mlp)
+            return graph.edata['score'].squeeze()
 
     
+

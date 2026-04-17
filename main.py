@@ -5,7 +5,7 @@ import argparse
 import torch
 import torch.nn as nn
 import torch.optim as optim
-from models import GNNEncoder, LinearLayer, DotPredictor
+from models import GNNEncoder, LinearLayer, DotPredictor, MLPPredictor
 from utils import *
 from transforms import *
 from dataset import AmazonComputersDataset
@@ -39,8 +39,12 @@ def main(args):
 
     # ========== Initialize Model, Loss Function, and Optimizer ========== #
     if args.task == "node":
-        graph = transforms(graph, task="node")
-        predictor = LinearLayer(args.hidden_dim, dataset.num_classes).to(device)
+        graph = transforms(graph, task="node").to(device)
+        predictor = LinearLayer(
+            input_dim=args.hidden_dim, 
+            output_dim=dataset.num_classes,
+            num_layers=1
+        ).to(device)
         criterion = nn.CrossEntropyLoss()
 
     elif args.task == "link":
@@ -50,7 +54,13 @@ def main(args):
             train_ratio=edge_splits[0], 
             val_ratio=edge_splits[1]
         )
-        predictor = DotPredictor().to(device)
+        if args.link_predictor == "mlp":
+            predictor = MLPPredictor(
+                hidden_dim=args.hidden_dim,
+                dropout=args.dropout
+            ).to(device)
+        else:
+            predictor = DotPredictor().to(device)
         criterion = compute_binary_cross_entropy
         # criterion = compute_bpr_loss
     else:
@@ -85,7 +95,7 @@ def main(args):
     predictor_ckpt_path = os.path.join(ckpt_dir, f"best_predictor_{args.task}_{args.model}.pth")
     ckpt_path = {
         "encoder": encoder_ckpt_path,
-        "predictor": predictor_ckpt_path
+        "predictor": predictor_ckpt_path,
     }
 
     train_losses, val_losses, train_metrics, val_metrics = train(
@@ -131,7 +141,14 @@ def main(args):
             tsne(final_logits, color=graph.ndata['label'].cpu().detach(), untrained=False, save_dir=plot_dir, plot=args.plot)
         test(encoder, predictor, graph, task=args.task)
     elif args.task == "link":
-        test(encoder, predictor, test_g.to(device), task=args.task, neg_k=args.neg_k)
+        test(
+            encoder,
+            predictor,
+            test_g.to(device),
+            task=args.task,
+            neg_k=args.neg_k,
+            eval_neg_multiplier=args.eval_neg_multiplier,
+        )
     else:
         raise ValueError(f"Unsupported task type: {args.task}")
 
@@ -154,6 +171,14 @@ def argument_parser():
     parser.add_argument("--seed", type=int, default=42, help="Random seed for reproducibility")
     parser.add_argument("--plot", action="store_true", help="Whether to display plots during training.")
     parser.add_argument("--neg_k", type=int, default=4, help="Number of negatives per positive edge (link task only)")
+    parser.add_argument("--eval_neg_multiplier", type=int, default=3, help="Multiplier for negatives at validation/test in link task")
+    parser.add_argument(
+        "--link_predictor",
+        type=str,
+        default="mlp",
+        choices=["dot", "mlp"],
+        help="Edge scoring function for link prediction"
+    )
     return parser.parse_args()
 
 if __name__ == "__main__":
